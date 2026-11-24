@@ -3,11 +3,13 @@ import type { CommandResult, Message, StateMessage, WaveformMessage } from "@/li
 import {
   artworkAtSize,
   find,
+  isPlaying,
   readNowPlaying,
   runCommand,
   seekToFraction,
 } from "@/lib/player-adapter";
 import type { NowPlaying, Waveform } from "@/lib/state";
+import { hasNeverBeenShown, type TabStatus } from "@/lib/tab-wake";
 import { extractWaveformUrl, isWaveformJson } from "@/lib/waveform";
 
 /** Handle left on the (isolated-world) window so a later copy can replace this one. */
@@ -34,10 +36,17 @@ export default defineContentScript({
       /* an orphaned copy from a previous extension version; nothing to do */
     }
 
-    const listener = (message: Message, _sender: unknown, sendResponse: (r: CommandResult) => void) => {
+    const listener = (
+      message: Message,
+      _sender: unknown,
+      sendResponse: (r: CommandResult | TabStatus) => void,
+    ) => {
       switch (message.type) {
         case "sc-shortcuts/ping":
           sendResponse({ ok: true });
+          return;
+        case "sc-shortcuts/tab-status":
+          sendResponse(tabStatus());
           return;
         case "sc-shortcuts/command":
           sendResponse(safely(() => runCommand(message.command, message.seekStep)));
@@ -62,6 +71,20 @@ export default defineContentScript({
     };
   },
 });
+
+function tabStatus(): TabStatus {
+  let entries: PerformanceEntryList = [];
+  try {
+    entries = performance.getEntriesByType("visibility-state");
+  } catch {
+    /* not supported; treated as "shown" */
+  }
+  return {
+    ok: true,
+    neverShown: hasNeverBeenShown(entries, document.visibilityState),
+    playing: isPlaying(),
+  };
+}
 
 function safely(fn: () => CommandResult): CommandResult {
   try {

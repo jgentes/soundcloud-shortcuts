@@ -20,6 +20,7 @@ import {
   type Waveform,
 } from "@/lib/state";
 import { SOUNDCLOUD_URL_PATTERN, pickTargetTab } from "@/lib/tab-picker";
+import { isTabStatus, planWake, type TabStatus } from "@/lib/tab-wake";
 
 const SOUNDCLOUD_HOME = "https://soundcloud.com/";
 const CONTENT_SCRIPT = "content-scripts/soundcloud.js";
@@ -95,12 +96,124 @@ async function handleCommand(command: Command): Promise<void> {
     return;
   }
 
-  const result = await sendToTab(tab.id, {
-    type: "sc-shortcuts/command",
-    command,
-    seekStep: settings.seekStep,
+  const tabId = tab.id;
+  if (tab.discarded || tab.status === "unloaded") await reloadAndWait(tabId);
+
+  const run = async () => {
+    const result = await sendToTab(tabId, {
+      type: "sc-shortcuts/command",
+      command,
+      seekStep: settings.seekStep,
+    });
+    if (!result?.ok) console.warn("[sc-shortcuts]", command, result?.detail);
+  };
+
+  const plan = planWake(command, await readTabStatus(tabId));
+  if (plan === "none") return run();
+  await wakeTab(tab, plan === "wake" ? run : async () => {});
+}
+
+/* ---------------- waking a never-shown tab ---------------- */
+
+/** How long the tab stays in front after it reports visible, so the deferred media can start loading. */
+const WAKE_SETTLE_MS = 200;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Ask the content script whether its page has been shown, injecting it if needed. */
+async function readTabStatus(tabId: number): Promise<TabStatus | undefined> {
+  const ask = async () => {
+    const reply: unknown = await chrome.tabs.sendMessage(tabId, { type: "sc-shortcuts/tab-status" });
+    return isTabStatus(reply) ? reply : undefined;
+  };
+  try {
+    return await ask();
+  } catch {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: [CONTENT_SCRIPT] });
+      return await ask();
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+async function waitUntilShown(tabId: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const status = await readTabStatus(tabId);
+    if (status && !status.neverShown) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(50);
+  }
+}
+
+/**
+ * Chrome defers media in a tab that has never been visible (a tab restored at
+ * browser startup, say), so SoundCloud's player bar runs but nothing plays.
+ * Show the tab for a moment, run the command, and switch straight back. One
+ * showing is enough for the rest of the page's life. The window is raised
+ * only if showing the tab inside it was not enough (it is minimized or
+ * covered), and focus goes back to where it was.
+ */
+async function wakeTab(tab: chrome.tabs.Tab, run: () => Promise<void>): Promise<void> {
+  const tabId = tab.id as number;
+  const windowId = tab.windowId;
+  const [previous] = await chrome.tabs.query({ active: true, windowId });
+  let focusedWindowId: number | undefined;
+  try {
+    const focused = await chrome.windows.getLastFocused();
+    if (focused.focused) focusedWindowId = focused.id;
+  } catch {
+    focusedWindowId = undefined;
+  }
+  const wasMinimized = (await chrome.windows.get(windowId)).state === "minimized";
+  let raisedWindow = false;
+
+  try {
+    await chrome.tabs.update(tabId, { active: true });
+    let shown = await waitUntilShown(tabId, 800);
+    if (!shown && focusedWindowId !== windowId) {
+      raisedWindow = true;
+      await chrome.windows.update(windowId, { focused: true });
+      shown = await waitUntilShown(tabId, 1500);
+    }
+    if (shown) await sleep(WAKE_SETTLE_MS);
+    else console.warn("[sc-shortcuts] the SoundCloud tab did not become visible; audio may stay silent");
+    await run();
+  } finally {
+    if (previous?.id !== undefined && previous.id !== tabId) {
+      await chrome.tabs.update(previous.id, { active: true }).catch(() => {});
+    }
+    if (raisedWindow) {
+      if (wasMinimized) await chrome.windows.update(windowId, { state: "minimized" }).catch(() => {});
+      if (focusedWindowId !== undefined) {
+        await chrome.windows.update(focusedWindowId, { focused: true }).catch(() => {});
+      }
+    }
+  }
+}
+
+/** A discarded tab has no page to script; load it and wait for the content script. */
+async function reloadAndWait(tabId: number): Promise<void> {
+  const complete = new Promise<void>((resolve) => {
+    const timeout = setTimeout(done, 15000);
+    function done() {
+      clearTimeout(timeout);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      resolve();
+    }
+    function onUpdated(id: number, info: chrome.tabs.OnUpdatedInfo) {
+      if (id === tabId && info.status === "complete") done();
+    }
+    chrome.tabs.onUpdated.addListener(onUpdated);
   });
-  if (!result?.ok) console.warn("[sc-shortcuts]", command, result?.detail);
+  await chrome.tabs.reload(tabId);
+  await complete;
+  // The content script runs at document_idle and SoundCloud draws its player
+  // bar after that; give both a moment.
+  for (let i = 0; i < 20 && !(await readTabStatus(tabId)); i++) await sleep(250);
+  await sleep(500);
 }
 
 async function injectIntoOpenTabs(): Promise<void> {

@@ -46,6 +46,11 @@ export interface PingMessage {
   type: "sc-shortcuts/ping";
 }
 
+/** Worker → content script: has this page been shown yet? Answered with a TabStatus. */
+export interface TabStatusMessage {
+  type: "sc-shortcuts/tab-status";
+}
+
 /** Content script → worker: the player bar changed. `null` means no track loaded. */
 export interface StateMessage {
   type: "sc-shortcuts/state";
@@ -84,6 +89,7 @@ export type Message =
   | CommandMessage
   | SeekToMessage
   | PingMessage
+  | TabStatusMessage
   | StateMessage
   | WaveformMessage
   | OverlayShowMessage
