@@ -3,9 +3,7 @@ name: Release
 # Tag a commit `vX.Y.Z` (matching package.json) to build store-ready zips,
 # attach them to a GitHub release, and submit them to both stores.
 #
-# Store publishing runs only when the matching secrets exist (see
-# docs/store-listing.md → "Automated publishing"). Without them the jobs are
-# skipped and the zips can be uploaded by hand.
+# See docs/store-listing.md for the one-time store publishing setup.
 on:
   push:
     tags: ["v*"]
@@ -15,12 +13,16 @@ on:
         description: "Submit the current ref to the stores (no GitHub release)"
         type: boolean
         default: true
+      chrome_release_tag:
+        description: "Submit only Chrome using the existing ZIP from this release tag (for example, v1.3.2)"
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.chrome_release_tag == ''
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
@@ -68,39 +70,95 @@ jobs:
 
   publish-chrome:
     needs: build
-    if: github.event_name == 'push' || inputs.publish
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'push' && needs.build.result == 'success') ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish &&
+          (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.chrome_release_tag != '')))
+      )
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: chrome-web-store-publish
     env:
-      EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
-      CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
-      CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
-      REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+      CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
+      CHROME_PUBLISHER_ID: 1e88f92d-62a7-4345-bd5e-ce0d0dd6c8bd
     steps:
       - id: check
         run: |
-          if [ -n "$EXTENSION_ID" ] && [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$REFRESH_TOKEN" ]; then
+          if [ -n "$CHROME_EXTENSION_ID" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "$RELEASE_TAG" ]; then
+            echo "::error::Set CHROME_EXTENSION_ID before requesting a Chrome release."
+            exit 1
           else
-            echo "::notice::Chrome Web Store secrets not set; skipping. See docs/store-listing.md."
+            echo "::notice::CHROME_EXTENSION_ID is unset; skipping Chrome. See docs/store-listing.md."
           fi
-      - if: steps.check.outputs.configured == 'true'
+        env:
+          RELEASE_TAG: ${{ inputs.chrome_release_tag }}
+      - if: steps.check.outputs.configured == 'true' && inputs.chrome_release_tag == ''
         uses: actions/download-artifact@v8
         with:
           name: store-zips
           path: dist
+      - name: Select the Chrome ZIP
+        if: steps.check.outputs.configured == 'true'
+        id: package
+        env:
+          RELEASE_TAG: ${{ inputs.chrome_release_tag }}
+          BUILD_VERSION: ${{ needs.build.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$BUILD_VERSION"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Use an existing release tag in vX.Y.Z format."
+              exit 1
+            fi
+            version="${RELEASE_TAG#v}"
+            gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "soundcloud-shortcuts-$version-chrome.zip" --dir dist
+          fi
+          manifest_version=$(unzip -p "dist/soundcloud-shortcuts-$version-chrome.zip" manifest.json | jq -er '.version')
+          if [[ "$manifest_version" != "$version" ]]; then
+            echo "::error::Chrome ZIP version $manifest_version does not match $version."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - if: steps.check.outputs.configured == 'true'
+        uses: actions/checkout@v7
+        with:
+          path: source
+          persist-credentials: false
       - if: steps.check.outputs.configured == 'true'
         uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: Obtain a Chrome Web Store access token
+        if: steps.check.outputs.configured == 'true'
+        id: chrome-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: projects/706500563292/locations/global/workloadIdentityPools/github-releases/providers/github
+          service_account: chrome-webstore-publisher@soundcloud-extension-513015.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 600s
+          create_credentials_file: false
+          export_environment_variables: false
       - name: Upload and publish to the Chrome Web Store
         if: steps.check.outputs.configured == 'true'
-        # Uploads the package and requests publication; Google's review still
-        # applies and the new version goes live when it passes.
-        run: npx --yes chrome-webstore-upload-cli@3 --source "dist/soundcloud-shortcuts-${{ needs.build.outputs.version }}-chrome.zip"
+        env:
+          CHROME_ACCESS_TOKEN: ${{ steps.chrome-auth.outputs.access_token }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: node source/scripts/publish-chrome.mjs "$VERSION" "dist/soundcloud-shortcuts-$VERSION-chrome.zip"
 
   publish-edge:
     needs: build
-    if: github.event_name == 'push' || inputs.publish
+    if: github.event_name == 'push' || (inputs.publish && inputs.chrome_release_tag == '')
     runs-on: ubuntu-latest
     env:
       PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}

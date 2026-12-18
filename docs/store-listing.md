@@ -93,18 +93,19 @@ Control and display the soundcloud.com player from the browser toolbar and keybo
 
 ## Updates
 
-Bump `version` in `package.json`, commit, tag `vX.Y.Z`, and push the tag. The release workflow builds the zips, attaches them to a GitHub release, and, once the secrets below exist, submits them to both stores. Both stores still run their normal review before the new version goes live. Listing text and images are not updated by the API; change those in the dashboards.
+Bump `version` in `package.json`, commit, tag `vX.Y.Z`, and push the tag. The release workflow builds the zips, attaches them to a GitHub release, and submits them to the configured stores. Both stores review new versions before they go live. Manage listing text and images in the store dashboards.
 
 ## Automated publishing (one-time setup)
 
-Add these as repository secrets at https://github.com/jgentes/soundcloud-shortcuts/settings/secrets/actions. Each store's job is skipped with a notice until all of its secrets are present, so you can set up one store at a time.
+Add the listed secrets under [GitHub Actions repository secrets](https://github.com/jgentes/soundcloud-shortcuts/settings/secrets/actions). Each store can be set up independently.
 
 ### Chrome Web Store
 
-Uses the official Chrome Web Store API through `chrome-webstore-upload-cli`.
+GitHub Actions exchanges its OIDC token for a short-lived service-account access token with the `https://www.googleapis.com/auth/chromewebstore` scope and calls the Chrome Web Store v2 API. This flow needs no refresh token.
 
 1. `CHROME_EXTENSION_ID`: the 32-letter ID from the item's dashboard URL or store page (`goacpmblhegeekdjdobjmjahmegjcokm`; listing: https://chromewebstore.google.com/detail/shortcuts-for-soundcloud/goacpmblhegeekdjdobjmjahmegjcokm).
-2. `CHROME_CLIENT_ID`, `CHROME_CLIENT_SECRET`, `CHROME_REFRESH_TOKEN`: follow https://github.com/fregante/chrome-webstore-upload-keys. In short: create a Google Cloud project, enable the "Chrome Web Store API", configure the OAuth consent screen as External (Internal needs a Workspace account) and add your own Gmail address as a test user, then create an OAuth client of type **Desktop app** (a Web application client fails with `redirect_uri_mismatch`, because the helper listens on a localhost port). Run `npx chrome-webstore-upload-keys` locally, which walks you through sign-in and prints the refresh token. Use the same Google account as the developer dashboard. While the consent screen is in Testing status, refresh tokens expire after 7 days, so once the token works, click "Publish app" on the consent screen to move it to Production; no Google verification is needed because only your own account uses it.
+2. Enable the Chrome Web Store API and IAM Service Account Credentials API in the Google Cloud project. Add the service account in the **Account** section of the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole), under the publisher configured in `release.yml`. [Google's service account setup](https://developer.chrome.com/docs/webstore/service-accounts)
+3. Configure the GitHub Workload Identity Federation provider to trust this repository's numeric ID (1435140359) and `.github/workflows/release.yml`, for `v*` tag pushes and manual runs on `main`. Grant that repository principal `roles/iam.workloadIdentityUser` on the service account. The provider, service account and publisher ID are set in `release.yml`.
 
 ### Microsoft Edge Add-ons
 
@@ -118,6 +119,6 @@ The API can only update an extension that was first published through Partner Ce
 ### Running it
 
 - Automatic: push a `vX.Y.Z` tag.
-- Manual: Actions → Release → Run workflow on `main` to resubmit the current source without creating a GitHub release (handy after a rejection that only needs listing changes, or to retry a failed upload).
-- Neither store accepts a submission while an earlier one is still in review (Edge: `InProgressSubmission`; Chrome: `ITEM_NOT_UPDATABLE`). The build and GitHub release still succeed, so once the earlier version is live, open the failed run in Actions and click "Re-run failed jobs"; it reuses that run's zips.
-- Both stores require the version to be higher than the one they serve. The Edge job checks the store first and skips with a notice when the version is already live; the Chrome job fails with Google's error in that case.
+- Manual build and submission: Actions → Release → Run workflow on `main` with the tag field empty.
+- Chrome-only retry: Run the workflow on `main` with `chrome_release_tag` set to an existing release tag. The job downloads that release's Chrome ZIP and verifies the publisher binding before uploading. The run skips the build and Edge submission.
+- A store may decline a new submission while another is in review. Once that review finishes, **Re-run failed jobs** on the original run to reuse its zips. Chrome checks for the requested version in review or already published before uploading. Edge checks whether the requested version is already live.
