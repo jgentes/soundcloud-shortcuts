@@ -55,8 +55,11 @@ const STYLE = `
   right: 16px;
   bottom: 16px;
   z-index: 2147483647;
-  pointer-events: none;
+  pointer-events: none !important;
   color-scheme: light dark;
+}
+:host([hidden]) {
+  display: none !important;
 }
 .card {
   --bg: #ffffff;
@@ -80,7 +83,6 @@ const STYLE = `
   background: var(--bg);
   color: var(--fg);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
-  pointer-events: auto;
   opacity: 0;
   transform: translateY(12px);
   transition: opacity 180ms ease, transform 180ms ease;
@@ -95,6 +97,7 @@ const STYLE = `
   }
 }
 .card.visible {
+  pointer-events: auto;
   opacity: 1;
   transform: none;
 }
@@ -297,6 +300,7 @@ export function createOverlayCard(handlers: OverlayHandlers): OverlayCard {
 
   const card = document.createElement("div");
   card.className = "card";
+  card.inert = true;
   card.setAttribute("role", "status");
   card.setAttribute("aria-live", "polite");
 
@@ -462,12 +466,17 @@ export function createOverlayCard(handlers: OverlayHandlers): OverlayCard {
     visible = true;
     tick();
     // Next frame, so the transition runs from the hidden state.
-    requestAnimationFrame(() => card.classList.add("visible"));
+    requestAnimationFrame(() => {
+      if (!visible) return;
+      card.inert = false;
+      card.classList.add("visible");
+    });
   }
 
   function hide(): void {
     if (!visible) return;
     visible = false;
+    card.inert = true;
     card.classList.remove("visible");
     if (tickTimer) clearTimeout(tickTimer);
     tickTimer = null;

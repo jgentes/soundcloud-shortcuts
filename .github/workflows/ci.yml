@@ -23,6 +23,8 @@ jobs:
       - run: pnpm test
       - run: pnpm build
       - run: pnpm build:edge
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - run: pnpm test:browser
       - uses: actions/upload-artifact@v7
         with:
           name: unpacked-builds

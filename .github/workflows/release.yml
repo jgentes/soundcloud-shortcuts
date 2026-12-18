@@ -36,6 +36,8 @@ jobs:
       - run: pnpm test
       - run: pnpm zip
       - run: pnpm zip:edge
+      - run: pnpm exec playwright install --with-deps --only-shell chromium
+      - run: pnpm test:browser
       - id: meta
         run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - name: Check tag matches package.json
